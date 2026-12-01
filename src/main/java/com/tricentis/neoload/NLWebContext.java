@@ -7,6 +7,10 @@ import org.immutables.value.Value;
 @Value.Immutable
 public abstract class NLWebContext {
 
+    private static final String MASK = "***";
+    private static final int VISIBLE_TOKEN_PREFIX_LENGTH = 4;
+    private static final int MIN_LENGTH_TO_SHOW_PREFIX = 16;
+
     public abstract String getApiUrl();
 
     public abstract String getApiToken();
@@ -28,7 +32,7 @@ public abstract class NLWebContext {
     public String toString() {
         StringBuilder sb = new StringBuilder();
         sb.append("API URL=").append(getApiUrl()).append("\n")
-						.append("API Token=").append(getApiToken()).append("\n")
+						.append("API Token=").append(maskToken(getApiToken())).append("\n")
 						.append("Workspace=").append(getWorkspaceId()).append("\n")
 						.append("TestId=").append(getTestId()).append("\n")
             .append("BenchId=").append(getBenchId()).append("\n");
@@ -47,5 +51,12 @@ public abstract class NLWebContext {
             }
         }
         return sb.toString();
+    }
+
+    private static String maskToken(final String token) {
+        if (token == null || token.length() < MIN_LENGTH_TO_SHOW_PREFIX) {
+            return MASK;
+        }
+        return token.substring(0, VISIBLE_TOKEN_PREFIX_LENGTH) + MASK;
     }
 }
