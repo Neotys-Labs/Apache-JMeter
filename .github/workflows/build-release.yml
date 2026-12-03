@@ -1,0 +1,233 @@
+name: Neoload CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+    inputs:
+      release:
+        required: false
+        type: boolean
+        default: false
+      skip-tests:
+        required: false
+        type: boolean
+        default: false
+
+run-name: "${{ github.event_name == 'workflow_dispatch' && (inputs.release && '🚀 Release Build' || '🔧 Dev Build') || '' }}"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref_name }}${{ fromJSON(github.event.inputs.release || 'false') && '-release' || '' }}
+  cancel-in-progress: ${{ fromJSON(github.event.inputs.release || 'false') == false }}
+
+env:
+  MAVEN_SKIP_TESTS: ${{ fromJSON(github.event.inputs.skip-tests || 'false') && '-DskipTests=true' || '' }}
+
+jobs:
+  build:
+    name: Build
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-stepsecurity-x64
+    steps:
+      - name: Checkout with history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Java
+        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: liberica
+          java-version: '21'
+
+      - name: Set up Maven
+        uses: step-security/setup-maven@952ce6ada26435ad361053035d888477856de677 # v5.0.1
+        with:
+          maven-version: '3.9.16'
+
+      - name: Cache local Maven repository
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            ${{ runner.os }}-maven-
+          fail-on-cache-miss: false
+
+      - name: Authenticate with Cloudsmith via OIDC
+        id: cloudsmith-auth
+        uses: step-security/cloudsmith-cli-action@c8efdacddbb86cc95fcc18e06ac2597a9f449828 # v3.1.0
+        with:
+          oidc-namespace: ${{ secrets.CLOUDSMITH_OIDC_NAMESPACE }}
+          oidc-service-slug: ${{ secrets.CLOUDSMITH_OIDC_SERVICE_SLUG }}
+          export-auth-token: "true"
+
+      - name: Set ENV for Maven settings
+        run: echo "CLOUDSMITH_MVN_REPO=${{ secrets.CLOUDSMITH_MVN_REPO }}" >> "$GITHUB_ENV"
+
+      - name: Create Maven settings.xml
+        run: |
+          mkdir -p "$HOME/.m2"
+          cat > "$HOME/.m2/settings.xml" <<'EOF'
+          <settings>
+            <servers>
+              <server>
+                <id>cloudsmith</id>
+                <username>token</username>
+                <password>${env.CLOUDSMITH_API_KEY}</password>
+              </server>
+            </servers>
+            <mirrors>
+              <mirror>
+                <id>cloudsmith</id>
+                <name>Cloudsmith Maven mirror</name>
+                <url>${env.CLOUDSMITH_MVN_REPO}</url>
+                <mirrorOf>central</mirrorOf>
+              </mirror>
+            </mirrors>
+            <profiles>
+              <profile>
+                <id>cloudsmith</id>
+                <repositories>
+                  <repository>
+                    <id>cloudsmith</id>
+                    <url>${env.CLOUDSMITH_MVN_REPO}</url>
+                  </repository>
+                </repositories>
+              </profile>
+            </profiles>
+            <activeProfiles>
+              <activeProfile>cloudsmith</activeProfile>
+            </activeProfiles>
+          </settings>
+          EOF
+
+      - name: Set RELEASE version
+        if: ${{ fromJSON(github.event.inputs.release || 'false') && github.ref_name == 'master' }}
+        id: prepare-release
+        run: |
+          set -euo pipefail
+
+          echo "::group::Maven set Release version"
+          mvn -B build-helper:parse-version versions:set \
+            "-DnewVersion=\${parsedVersion.majorVersion}.\${parsedVersion.minorVersion}.\${parsedVersion.incrementalVersion}" \
+            -DgenerateBackupPoms=false
+          updated_pom_files=$(git diff --name-only -- ':(glob)**/pom.xml' | paste -sd ' ' -)
+          echo "changed-files=${updated_pom_files}" >> "$GITHUB_OUTPUT"
+          echo "::endgroup::"
+
+          echo "::group::Enforce release-ready dependencies"
+          if ! mvn -B \
+            org.apache.maven.plugins:maven-enforcer-plugin:enforce \
+            -Denforcer.rules=requireReleaseDeps \
+            -DfailWhenParentIsSnapshot=true; then
+            echo "::error::Release blocked: pom.xml references SNAPSHOT dependencies."
+            exit 1
+          fi
+          echo "::endgroup::"
+
+          release_version=$(mvn -B -q -DforceStdout help:evaluate -Dexpression=project.version)
+          echo "release-version=${release_version}" >> "$GITHUB_OUTPUT"
+          echo "Release version: ${release_version}"
+
+      - name: Maven Build
+        id: maven-build
+        run: mvn -B -P development ${{ env.MAVEN_SKIP_TESTS }} clean verify
+
+      - name: Upload plugin jar
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ApacheJMeter_NeoLoad
+          path: target/ApacheJMeter_NeoLoad-*.jar
+          if-no-files-found: error
+
+      - name: Authorize GitHub App for write operations
+        if: ${{ fromJSON(github.event.inputs.release || 'false') && github.ref_name == 'master' }}
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: github-app-token
+        with:
+          client-id: ${{ secrets.GH_APP_NEOLOAD_PUBLISHER_CLIENT_ID }}
+          private-key: ${{ secrets.GH_APP_NEOLOAD_CI_REPORTER_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
+      - name: Commit and push release changes
+        if: ${{ fromJSON(github.event.inputs.release || 'false') && github.ref_name == 'master' }}
+        env:
+          GITHUB_TOKEN: ${{ steps.github-app-token.outputs.token }}
+          CHANGED_FILES: ${{ steps.prepare-release.outputs.changed-files }}
+          RELEASE_VERSION: ${{ steps.prepare-release.outputs.release-version }}
+        run: |
+          set -euo pipefail
+          git config user.name "neoload-publisher[bot]"
+          git config user.email "neoload-publisher[bot]@users.noreply.github.com"
+
+          remote_url=$(git config --get remote.origin.url)
+          clean_url=$(echo "$remote_url" | sed -E 's|https://[^@]*@github.com|https://github.com|')
+          auth_remote_url=${clean_url/https:\/\/github.com/https:\/\/x-access-token:${GITHUB_TOKEN}@github.com}
+          git remote set-url origin "$auth_remote_url"
+          git config --local --unset-all http.https://github.com/.extraheader || true
+
+          # shellcheck disable=SC2086
+          git add ${CHANGED_FILES}
+          if git diff --cached --quiet; then
+            echo "No release pom changes to commit"
+          else
+            git commit -m "[maven-ci] Release ${RELEASE_VERSION} [skip ci]"
+            target_ref=$(git rev-parse --abbrev-ref HEAD)
+            git pull --rebase origin "${target_ref}"
+            git push origin "HEAD:refs/heads/${target_ref}"
+          fi
+
+          tag="Neotys-Labs/Apache-JMeter.git-${RELEASE_VERSION}"
+          git fetch --tags
+          if git tag -l | grep -qxF "${tag}"; then
+            echo "::warning::Tag ${tag} already exists, skipping"
+          else
+            git tag "${tag}"
+            git push origin "${tag}"
+          fi
+
+      - name: Create draft GitHub release
+        if: ${{ fromJSON(github.event.inputs.release || 'false') && github.ref_name == 'master' }}
+        env:
+          GH_TOKEN: ${{ steps.github-app-token.outputs.token }}
+          RELEASE_VERSION: ${{ steps.prepare-release.outputs.release-version }}
+        run: |
+          set -euo pipefail
+          gh release create "Neotys-Labs/Apache-JMeter.git-${RELEASE_VERSION}" \
+            "target/ApacheJMeter_NeoLoad-${RELEASE_VERSION}.jar" \
+            --draft \
+            --title "Apache JMeter NeoLoad ${RELEASE_VERSION}" \
+            --notes "Apache JMeter NeoLoad plugin ${RELEASE_VERSION}"
+
+      - name: Prepare next Snapshot version
+        if: ${{ fromJSON(github.event.inputs.release || 'false') && github.ref_name == 'master' }}
+        run: |
+          set -euo pipefail
+
+          echo "::group::Maven set Next Snapshot version"
+          mvn -B build-helper:parse-version versions:set \
+            "-DnewVersion=\${parsedVersion.majorVersion}.\${parsedVersion.minorVersion}.\${parsedVersion.nextIncrementalVersion}-SNAPSHOT" \
+            -DgenerateBackupPoms=false
+          updated_pom_files=$(git diff --name-only -- ':(glob)**/pom.xml' | paste -sd ' ' -)
+          echo "Changed: ${updated_pom_files}"
+          echo "::endgroup::"
+
+          # shellcheck disable=SC2086
+          git add ${updated_pom_files}
+          if git diff --cached --quiet; then
+            echo "No next-snapshot pom changes to commit"
+            exit 0
+          fi
+          git commit -m "[maven-ci] Prepare next Snapshot"
+          target_ref=$(git rev-parse --abbrev-ref HEAD)
+          git pull --rebase origin "${target_ref}"
+          git push origin "HEAD:refs/heads/${target_ref}"
