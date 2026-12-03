@@ -138,7 +138,7 @@ jobs:
 
       - name: Maven Build
         id: maven-build
-        run: mvn -B ${{ env.MAVEN_SKIP_TESTS }} clean verify
+        run: mvn -B -P development ${{ env.MAVEN_SKIP_TESTS }} clean verify
 
       - name: Upload plugin jar
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
