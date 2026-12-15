@@ -22,7 +22,7 @@
 		<!-- Jackson core jars are supplied by JMeter lib/: must match the version shipped with jmeter.version -->
 		<jmeter.jackson.version>2.16.1</jmeter.jackson.version>
 		<slf4j.version>1.7.36</slf4j.version>
-		<io.reactivex.version>3.1.9</io.reactivex.version>
+		<io.reactivex.version>3.1.12</io.reactivex.version>
 		<org.apache.maven.version>3.9.16</org.apache.maven.version>
 		<maven.compiler.source>1.8</maven.compiler.source>
 		<maven.compiler.target>1.8</maven.compiler.target>
