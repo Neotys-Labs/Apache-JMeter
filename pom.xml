@@ -35,7 +35,7 @@
 		<nlweb-bench-event-api.version>6.8.0</nlweb-bench-event-api.version>
 		<nlweb-bench-result-im-api.version>5.8.0</nlweb-bench-result-im-api.version>
 		<nlweb-rest-vertx-router-api.version>4.1.0</nlweb-rest-vertx-router-api.version>
-		<assertj.version>3.27.6</assertj.version>
+		<assertj.version>3.27.7</assertj.version>
 	</properties>
 
 	<dependencies>
